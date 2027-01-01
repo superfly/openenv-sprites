@@ -8,15 +8,11 @@ each environment lifecycle; it does not maintain an idle pool and does not
 depend on Sprite forking or cross-Sprite checkpoint restore.
 
 > [!IMPORTANT]
+> **Sprites 2 is required starting with 0.3.0.** Ask an organization admin to
+> enable Sprites 2 before upgrading.
+>
 > This project is an alpha integration under active development. Its API and
 > operational behavior may change between minor releases.
-
-The provider has been exercised with the OpenEnv Echo and Coding environments,
-including two concurrent Coding lifecycles. In that run both environments
-preserved their own session state, remained isolated, and were deleted after
-use. The slower of the two cold environments reached readiness in 34.6 seconds;
-Sprite creation itself took about 0.25 seconds, while source/dependency setup
-dominated startup.
 
 ## Lifecycle
 
@@ -129,6 +125,9 @@ The common constructor options are:
 | --- | --- | --- |
 | `source` | none | Source used when `start_container(image=...)` omits `image`. |
 | `revision` | none | Git branch, tag, or commit to fetch. |
+| `service_name` | `http` | Use the Sprite URL for `http` or the named service's own URL. |
+| `project_dir` | `/home/sprite/openenv` | Checkout directory writable by the default user. |
+| `uv_install_dir` | `/home/sprite/openenv-bin` | Directory for the pinned `uv` executable. |
 | `sprite_name_prefix` | `openenv` | Prefix for generated names and restricted-token policies. |
 | `labels` | `("openenv",)` | Labels applied at Sprite creation. |
 | `sprite_config` | API default | Sprites CPU, RAM, region, and storage configuration. |
@@ -186,7 +185,7 @@ All commands require `SPRITES_API_TOKEN` in the environment.
 - The bridge proxies only OpenEnv's WebSocket endpoint. Health checks go directly
   to the authenticated Sprite URL.
 - The default bootstrap requires `git`, `curl`, and `sh` in the Sprite and
-  installs `uv` 0.12.6 under `/opt/openenv/bin`.
+  installs `uv` 0.12.6 under `/home/sprite/openenv-bin`.
 - Private Git authentication, OCI/Compose semantics, GPUs, attached devices,
   egress policy, and workload-specific setup are not inferred automatically.
 

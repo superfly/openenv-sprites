@@ -8,7 +8,7 @@ from openenv_sprites import SpritesProvider, __version__
 
 
 def test_package_exposes_version() -> None:
-    assert __version__ == "0.2.0"
+    assert __version__ == "0.3.0"
 
 
 def test_provider_implements_openenv_container_contract() -> None:

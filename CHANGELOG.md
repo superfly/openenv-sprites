@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 - 2027-01-01
+
+- Require Sprites 2. Use `/home/sprite/openenv` and `/home/sprite/openenv-bin`
+  so the default user can clone the source and install `uv` without root.
+- Register `http` by default. Route health checks and WebSockets to the
+  service's own URL when a custom service name is configured.
+
 ## 0.2.0 - 2026-08-28
 
 - Harden fresh-Sprite provisioning, exact source revision resolution, frozen

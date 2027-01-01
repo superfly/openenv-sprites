@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from sprites.exceptions import AuthenticationError, NotFoundError, SpriteError
@@ -82,6 +82,7 @@ class _Sprite:
 class _Client:
     def __init__(self, sprite: _Sprite, statuses: list[int] | None = None) -> None:
         self.token = "secret"
+        self.base_url = "https://api.test"
         self.sprite = sprite
         self.created: list[tuple[str, dict[str, object]]] = []
         self.http_client = _HTTPClient(statuses)
@@ -194,7 +195,7 @@ def test_start_bootstraps_service_and_stop_deletes_sprite() -> None:
         "--depth",
         "1",
         "https://huggingface.co/spaces/openenv/echo_env",
-        "/srv/openenv",
+        "/home/sprite/openenv",
     )
     assert sprite.commands[1][0] == ("git", "rev-parse", "HEAD")
     assert sprite.commands[2][0] == (
@@ -206,22 +207,22 @@ def test_start_bootstraps_service_and_stop_deletes_sprite() -> None:
     )
     assert sprite.commands[3][0] == (
         "env",
-        "UV_UNMANAGED_INSTALL=/opt/openenv/bin",
+        "UV_UNMANAGED_INSTALL=/home/sprite/openenv-bin",
         "sh",
         "/tmp/openenv-uv-install.sh",
     )
-    assert sprite.commands[4][0] == ("/opt/openenv/bin/uv", "--version")
-    assert sprite.commands[5][0] == ("test", "-f", "/srv/openenv/uv.lock")
+    assert sprite.commands[4][0] == ("/home/sprite/openenv-bin/uv", "--version")
+    assert sprite.commands[5][0] == ("test", "-f", "/home/sprite/openenv/uv.lock")
     assert sprite.commands[6][0] == (
-        "/opt/openenv/bin/uv",
+        "/home/sprite/openenv-bin/uv",
         "sync",
         "--frozen",
     )
-    assert sprite.commands[6][1]["cwd"] == "/srv/openenv"
+    assert sprite.commands[6][1]["cwd"] == "/home/sprite/openenv"
     assert sprite.services == [
         {
-            "service_name": "openenv",
-            "cmd": "/opt/openenv/bin/uv",
+            "service_name": "http",
+            "cmd": "/home/sprite/openenv-bin/uv",
             "args": [
                 "run",
                 "server",
@@ -231,7 +232,7 @@ def test_start_bootstraps_service_and_stop_deletes_sprite() -> None:
                 "8000",
             ],
             "env": {"ENABLE_WEB_INTERFACE": "false"},
-            "dir": "/srv/openenv",
+            "dir": "/home/sprite/openenv",
             "http_port": 8000,
             "duration": 2.0,
         }
@@ -259,6 +260,24 @@ def test_start_bootstraps_service_and_stop_deletes_sprite() -> None:
     assert provider.diagnostics["last_health_status"] == 200
     assert provider.diagnostics["health_attempts"] == 1
     assert "last_health_error" not in provider.diagnostics
+
+
+def test_named_service_routes_health_and_websocket_to_its_own_url() -> None:
+    sprite = _Sprite()
+    client = _Client(sprite)
+    info = Mock()
+    url = "https://custom.sprites.test"
+    info.json.return_value = {"services": {"custom": {"public_url": url}}}
+    with patch.object(
+        client.http_client, "get", side_effect=[info, _Response(200)]
+    ) as get:
+        with patch("openenv_sprites.provider._AuthenticatedWebSocketProxy", _Proxy):
+            with SpritesProvider(client=client, service_name="custom") as provider:
+                provider.wait_for_ready(
+                    provider.start_container("hf://openenv/echo_env")
+                )
+                assert provider._proxy.upstream == url
+                assert get.call_args.args == (url + "/health",)
 
 
 def test_failed_bootstrap_deletes_created_sprite() -> None:
@@ -289,11 +308,11 @@ def test_revision_checkout_supports_commit_refs_and_records_resolved_commit() ->
 
     commands = [command for command, _ in sprite.commands]
     assert commands[:4] == [
-        ("git", "init", "/srv/openenv"),
+        ("git", "init", "/home/sprite/openenv"),
         (
             "git",
             "-C",
-            "/srv/openenv",
+            "/home/sprite/openenv",
             "remote",
             "add",
             "origin",
@@ -302,7 +321,7 @@ def test_revision_checkout_supports_commit_refs_and_records_resolved_commit() ->
         (
             "git",
             "-C",
-            "/srv/openenv",
+            "/home/sprite/openenv",
             "fetch",
             "--depth",
             "1",
@@ -312,7 +331,7 @@ def test_revision_checkout_supports_commit_refs_and_records_resolved_commit() ->
         (
             "git",
             "-C",
-            "/srv/openenv",
+            "/home/sprite/openenv",
             "checkout",
             "--detach",
             "FETCH_HEAD",
@@ -328,7 +347,7 @@ def test_source_url_rejects_embedded_credentials() -> None:
 
 def test_missing_lockfile_uses_unfrozen_dependency_sync() -> None:
     sprite = _Sprite()
-    sprite.command_results[("test", "-f", "/srv/openenv/uv.lock")] = _Result(
+    sprite.command_results[("test", "-f", "/home/sprite/openenv/uv.lock")] = _Result(
         returncode=1
     )
     provider = SpritesProvider(client=_Client(sprite), sprite_name="openenv-test")
@@ -338,7 +357,7 @@ def test_missing_lockfile_uses_unfrozen_dependency_sync() -> None:
         provider.stop_container()
 
     commands = [command for command, _ in sprite.commands]
-    assert ("/opt/openenv/bin/uv", "sync") in commands
+    assert ("/home/sprite/openenv-bin/uv", "sync") in commands
     assert provider.diagnostics["dependency_lockfile"] is False
     assert provider.diagnostics["dependency_mode"] == "unfrozen"
 

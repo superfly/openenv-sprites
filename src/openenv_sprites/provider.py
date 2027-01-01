@@ -214,11 +214,11 @@ class SpritesProvider(ContainerProvider):
         api_base_url: str = "https://api.sprites.dev",
         sprite_name: str | None = None,
         sprite_name_prefix: str = "openenv",
-        service_name: str = "openenv",
-        project_dir: str = "/srv/openenv",
+        service_name: str = "http",
+        project_dir: str = "/home/sprite/openenv",
         revision: str | None = None,
         uv_version: str = "0.12.6",
-        uv_install_dir: str = "/opt/openenv/bin",
+        uv_install_dir: str = "/home/sprite/openenv-bin",
         server_command: Sequence[str] = (
             "{uv_bin}",
             "run",
@@ -424,15 +424,20 @@ class SpritesProvider(ContainerProvider):
                     workers,
                 )
 
-            sprite_url = getattr(sprite, "url", None)
+            # The Sprite URL only routes to the built-in http service.
+            sprite_url = sprite.url
+            if self.service_name != "http":
+                response = client.http_client.get(
+                    f"{client.base_url}/v1/sprites/{sprite.name}",
+                    headers={"Sprites-Api-Version": "2026-12-01"},
+                )
+                response.raise_for_status()
+                services = response.json().get("services", {})
+                sprite_url = services.get(self.service_name, {}).get("public_url")
             if not sprite_url:
                 raise SpritesProviderError(
                     "Sprites API did not return the Sprite's user-service URL"
                 )
-            # The direct Sprite URL replays with a proxy:: token, causing
-            # sprite-env to route /health and /ws to the configured HTTP
-            # service. The API catch-all currently replays a plain control
-            # token, under which /health is an unknown sprite-env API route.
             self._upstream_base_url = sprite_url.rstrip("/")
             self._diagnostics["upstream_url"] = self._upstream_base_url
             with self._stage("websocket_bridge"):
