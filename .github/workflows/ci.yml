@@ -50,7 +50,7 @@ jobs:
           --with-editable .
           --with pytest
           --with openenv==0.4.1
-          --with sprites-py==0.5.0
+          --with sprites-py==0.10.0
           --with websockets==15.0.1
           pytest
 

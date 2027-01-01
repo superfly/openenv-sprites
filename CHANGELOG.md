@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-in checkpoint startup with `prepare_baseline()` and `fork_from`.
+
 ## 0.3.0 - 2027-01-01
 
 - Require Sprites 2. Use `/home/sprite/openenv` and `/home/sprite/openenv-bin`

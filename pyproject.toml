@@ -33,7 +33,7 @@ classifiers = [
 ]
 dependencies = [
     "openenv>=0.4.1",
-    "sprites-py>=0.5.0",
+    "sprites-py>=0.10.0",
     "websockets>=15.0.1",
 ]
 
