@@ -7,9 +7,13 @@ interpreting `image` as an environment source rather than an OCI image. One
 provider owns one fresh Sprite and one local WebSocket bridge. Provider instances
 are not thread-safe; concurrent workloads use independent provider instances.
 
-The provider is an execution adapter, not a scheduler. It does not pool,
-pre-provision, reset, lease, or reconcile Sprites. That keeps the current design
-compatible with a future allocation primitive based on Sprite forking.
+The provider does not pool, reset, lease, or reconcile Sprites. A separate
+builder can own a Sprites 2 baseline with no OpenEnv service or bridge. The
+allocator derives a versioned checkpoint ID from the pinned preparation inputs
+and checks Git HEAD before checkpointing and again inside each child. These
+checks prevent accidental reuse, not tampering: only fork trusted baselines.
+Anyone able to replace the source Sprite or change its labels or network policy
+can affect future runs. Rotate the source name when rebuilding.
 
 ## Security model
 
@@ -84,16 +88,16 @@ following upstream changes would remove workarounds or improve operations:
 4. **Durable deletion.** The DELETE endpoint can return a generic 500 while its
    multi-stage cleanup fails. It should expose an idempotent durable deletion
    operation, a structured error/request identifier, and reconciliation status.
-5. **Fork allocation.** When Sprite forking ships, `_allocate_sprite` can return
-   an already-prepared fork with `needs_preparation=False`. Baseline identity,
-   invalidation, and source-commit matching should live in the allocation layer,
-   not in OpenEnv clients.
+5. **Fork reconciliation.** The provider takes ownership when the SDK returns
+   a child from `Sprite.fork()`. If the stream breaks before
+   confirming the named child, reconcile `diagnostics["sprite_name"]` manually
+   before retrying. Deleting by name alone could destroy an unrelated Sprite.
 
 ## Release gate
 
 Before calling this production-ready, add a live opt-in integration job with
-restricted credentials, fork-era allocation tests, and load tests covering
-concurrent cold starts, network interruption, and cleanup reconciliation. CI
+restricted credentials and load tests covering concurrent cold starts and
+forks, network interruption, and cleanup reconciliation. CI
 now runs lint, unit and local bridge tests, and package builds across supported
 Python versions. The test suite mocks billable Sprite lifecycle operations; its
 WebSocket relay test uses only local sockets, and live examples remain explicit

@@ -1,10 +1,12 @@
-"""A fork-free OpenEnv provider backed by a single Fly.io Sprite."""
+"""An OpenEnv provider backed by a single Fly.io Sprite."""
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import inspect
+import json
 import os
 import re
 import secrets
@@ -200,8 +202,8 @@ class SpritesProvider(ContainerProvider):
     OCI image. Supported forms are an HTTPS Git URL, ``git+https://...``, or
     ``hf://<owner>/<space>[@revision]``.
 
-    This implementation deliberately has no pool or cross-Sprite checkpoint
-    semantics. Every call creates a fresh Sprite and installs the source.
+    By default every call creates a blank Sprite and installs the source.
+    On Sprites 2, ``fork_from`` names a Sprite built by ``prepare_baseline``.
     ``delete_on_stop=False`` is available for debugging, but retained Sprites
     are not automatically reset before reuse.
     """
@@ -210,15 +212,16 @@ class SpritesProvider(ContainerProvider):
         self,
         *,
         source: str | None = None,
+        fork_from: str | None = None,
         token: str | None = None,
         api_base_url: str = "https://api.sprites.dev",
         sprite_name: str | None = None,
         sprite_name_prefix: str = "openenv",
-        service_name: str = "openenv",
-        project_dir: str = "/srv/openenv",
+        service_name: str = "http",
+        project_dir: str = "/home/sprite/openenv",
         revision: str | None = None,
         uv_version: str = "0.12.6",
-        uv_install_dir: str = "/opt/openenv/bin",
+        uv_install_dir: str = "/home/sprite/openenv-bin",
         server_command: Sequence[str] = (
             "{uv_bin}",
             "run",
@@ -303,9 +306,16 @@ class SpritesProvider(ContainerProvider):
             raise ValueError("labels must contain at least one non-empty string")
         if sprite_name is not None:
             _validate_sprite_name(sprite_name)
+        if fork_from is not None:
+            _validate_sprite_name(fork_from)
+            if fork_from == sprite_name:
+                raise ValueError("fork_from must differ from sprite_name")
+            if sprite_config or url_settings or sprite_runtime or wait_for_capacity:
+                raise ValueError("fork_from does not support create-only options")
         _validate_sprite_name_prefix(sprite_name_prefix)
 
         self.source = source
+        self.fork_from = fork_from
         self._token = resolved_token or getattr(client, "token", "")
         self.api_base_url = api_base_url.rstrip("/")
         self.sprite_name = sprite_name
@@ -400,39 +410,33 @@ class SpritesProvider(ContainerProvider):
             raise ValueError(
                 "workers requires a server_command or cmd containing {workers}"
             )
-        client = self._get_client()
-        name = self.sprite_name or _new_sprite_name(self.sprite_name_prefix)
         provision_started = time.monotonic()
-        self._timings = {}
-        self._diagnostics = {
-            "sprite_name": name,
-            "source": source.clone_url,
-            "source_revision": source.revision,
-        }
-
         try:
-            with self._stage("sprite_create"):
-                sprite, needs_preparation = self._allocate_sprite(client, name)
-            self._sprite = sprite
-            if needs_preparation:
-                self._prepare_sprite(
+            sprite = self._allocate_sprite(source)
+            with self._stage("service_register"):
+                self._create_service(
                     sprite,
-                    source,
                     service_port,
                     env_vars or {},
                     service_command,
                     workers,
                 )
 
-            sprite_url = getattr(sprite, "url", None)
+            # The Sprite URL only routes to the built-in http service.
+            sprite_url = sprite.url
+            if self.service_name != "http":
+                client = self._get_client()
+                response = client.http_client.get(
+                    f"{client.base_url}/v1/sprites/{sprite.name}",
+                    headers={"Sprites-Api-Version": "2026-12-01"},
+                )
+                response.raise_for_status()
+                services = response.json().get("services", {})
+                sprite_url = services.get(self.service_name, {}).get("public_url")
             if not sprite_url:
                 raise SpritesProviderError(
                     "Sprites API did not return the Sprite's user-service URL"
                 )
-            # The direct Sprite URL replays with a proxy:: token, causing
-            # sprite-env to route /health and /ws to the configured HTTP
-            # service. The API catch-all currently replays a plain control
-            # token, under which /health is an unknown sprite-env API route.
             self._upstream_base_url = sprite_url.rstrip("/")
             self._diagnostics["upstream_url"] = self._upstream_base_url
             with self._stage("websocket_bridge"):
@@ -606,16 +610,78 @@ class SpritesProvider(ContainerProvider):
             self._client = SpritesClient(self._token, base_url=self.api_base_url)
         return self._client
 
-    def _allocate_sprite(
-        self, client: SpritesClient, name: str
-    ) -> tuple[Sprite, bool]:
-        """Allocate a runtime and report whether it still needs preparation.
+    def prepare_baseline(self) -> str:
+        """Build a service-free checkpoint. This provider owns the source Sprite."""
+        if self._sprite is not None or self.fork_from is not None:
+            raise ValueError("prepare_baseline requires an idle, non-fork provider")
+        source = _parse_source(self.source, self.revision)
+        try:
+            sprite = self._allocate_sprite(source, baseline=True)
+            return sprite.name
+        except BaseException:
+            self._cleanup_after_failed_start()
+            raise
 
-        This boundary deliberately contains today's fresh-Sprite behavior. A
-        future fork-backed implementation can return ``(fork, False)`` without
-        changing the OpenEnv-facing lifecycle or introducing an idle pool.
-        """
+    def _allocate_sprite(self, source: _Source, *, baseline: bool = False) -> Sprite:
+        name = self.sprite_name or _new_sprite_name(self.sprite_name_prefix)
+        self._timings = {}
+        self._diagnostics = {
+            "sprite_name": name,
+            "source": source.clone_url,
+            "source_revision": source.revision,
+        }
+        if baseline or self.fork_from:
+            if not re.fullmatch("[0-9a-f]{40}", source.revision or ""):
+                raise ValueError("baselines require a full lowercase Git commit SHA")
+            checkpoint = self._checkpoint_id(source)
+            self._diagnostics["checkpoint_id"] = checkpoint
 
+        client = self._get_client()
+        if self.fork_from:
+            self._diagnostics["fork_from"] = self.fork_from
+            with self._stage("sprite_fork"):
+                self._sprite = client.sprite(self.fork_from).fork(checkpoint, name=name)
+                if not self._sprite.url or not self._sprite.labels:
+                    self._sprite = client.get_sprite(name)
+                if set(self._sprite.labels) != set(self.labels):
+                    raise SpritesProviderError(
+                        "fork labels differ from requested labels"
+                    )
+        else:
+            with self._stage("sprite_create"):
+                self._sprite = self._create_sprite(client, name)
+            self._bootstrap_source(self._sprite, source)
+
+        if baseline or self.fork_from:
+            with self._stage("verify_commit"):
+                self._record_commit(self._sprite)
+                if self._diagnostics["source_commit"] != source.revision:
+                    raise SpritesProviderError("baseline Git commit mismatch")
+        if baseline:
+            with self._stage("checkpoint"):
+                for event in self._sprite.create_checkpoint(id=checkpoint):
+                    if event.type == "error":
+                        detail = event.error or event.data or "checkpoint failed"
+                        raise SpritesProviderError(self._redact(str(detail)))
+                self._sprite.get_checkpoint(checkpoint)
+        return self._sprite
+
+    def _checkpoint_id(self, source: _Source) -> str:
+        # Version the recipe, not run-specific options or service secrets.
+        recipe = json.dumps(
+            [
+                source.clone_url,
+                source.revision,
+                self.project_dir,
+                self.uv_version,
+                self.uv_install_dir,
+                self.dependency_command,
+                self.frozen_dependencies,
+            ]
+        )
+        return "openenv-v1-" + hashlib.sha256(recipe.encode()).hexdigest()
+
+    def _create_sprite(self, client: SpritesClient, name: str) -> Sprite:
         create_options: dict[str, Any] = {
             "labels": self.labels,
             "wait_for_capacity": self.wait_for_capacity,
@@ -626,28 +692,7 @@ class SpritesProvider(ContainerProvider):
             create_options["url_settings"] = self.url_settings
         if self.sprite_runtime is not None:
             create_options["runtime"] = self.sprite_runtime
-        return client.create_sprite(name, **create_options), True
-
-    def _prepare_sprite(
-        self,
-        sprite: Sprite,
-        source: _Source,
-        service_port: int,
-        env_vars: Mapping[str, str],
-        service_command: Sequence[str],
-        workers: int,
-    ) -> None:
-        """Install an environment and register its server in a fresh Sprite."""
-
-        self._bootstrap_source(sprite, source)
-        with self._stage("service_register"):
-            self._create_service(
-                sprite,
-                service_port,
-                env_vars,
-                service_command,
-                workers,
-            )
+        return client.create_sprite(name, **create_options)
 
     def _destroy_sprite(self, sprite: Sprite) -> None:
         """Delete a Sprite, retrying failures that are safe to retry."""
@@ -749,15 +794,7 @@ class SpritesProvider(ContainerProvider):
                     timeout_s=self.clone_timeout_s,
                 )
 
-            commit = self._run_checked(
-                sprite,
-                ["git", "rev-parse", "HEAD"],
-                cwd=self.project_dir,
-                timeout_s=30.0,
-            )
-            self._diagnostics["source_commit"] = _decode_output(
-                getattr(commit, "stdout", b"")
-            ).strip()
+            self._record_commit(sprite)
 
         installer_path = "/tmp/openenv-uv-install.sh"
         installer_url = f"https://astral.sh/uv/{self.uv_version}/install.sh"
@@ -813,6 +850,12 @@ class SpritesProvider(ContainerProvider):
                 cwd=self.project_dir,
                 timeout_s=self.dependency_sync_timeout_s,
             )
+
+    def _record_commit(self, sprite: Sprite) -> None:
+        commit = self._run_checked(
+            sprite, ["git", "rev-parse", "HEAD"], cwd=self.project_dir, timeout_s=30.0
+        )
+        self._diagnostics["source_commit"] = _decode_output(commit.stdout).strip()
 
     def _create_service(
         self,

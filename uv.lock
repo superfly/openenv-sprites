@@ -1866,7 +1866,7 @@ wheels = [
 
 [[package]]
 name = "openenv-sprites"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "openenv" },
@@ -1887,7 +1887,7 @@ requires-dist = [
     { name = "openenv", specifier = ">=0.4.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.14.0" },
-    { name = "sprites-py", specifier = ">=0.5.0" },
+    { name = "sprites-py", specifier = ">=0.10.0" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "websockets", specifier = ">=15.0.1" },
 ]
@@ -3061,7 +3061,7 @@ wheels = [
 
 [[package]]
 name = "sprites-py"
-version = "0.5.1"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "client-signals" },
@@ -3069,9 +3069,9 @@ dependencies = [
     { name = "websockets", version = "16.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "websockets", version = "17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/96/06/e36e15391f39f30b61871ea8aef753e4b696599545f1d7f13507705db409/sprites_py-0.5.1.tar.gz", hash = "sha256:8b15db9d6d88c461e54191c12e68d93a46d56a513d200d6d8044181dea6c85e2", size = 52765, upload-time = "2026-08-26T13:11:40.875Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3d/9e/6f64258aa03069d3814c984bbe433c1b4450ea4a6b7ff33b7a5ffb0bab80/sprites_py-0.10.0.tar.gz", hash = "sha256:38fdd0572d207ac2f627b8beed452e8481f26b7446fbc8c7357d74410d90a789", size = 96734, upload-time = "2027-01-01T19:36:52.145Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/98/c8/e334645ebc5a382afc9ffc4bddcac3351c476c55d9369d658c8ea44fadda/sprites_py-0.5.1-py3-none-any.whl", hash = "sha256:d98cab60d94d32a4f7d6ffed8b5893c915827f6864c98ad3d4c2fd2112e6cb38", size = 46317, upload-time = "2026-08-26T13:11:39.657Z" },
+    { url = "https://files.pythonhosted.org/packages/30/b7/0ca6497a425fed3c63e2d21f5dcffaf6484d87427bd74fd079c07168bf5b/sprites_py-0.10.0-py3-none-any.whl", hash = "sha256:5bc49359b4f9991718635ff78d3f46ab6ed177d9d66696d3f4091a8869fc76f5", size = 77485, upload-time = "2027-01-01T19:36:51.053Z" },
 ]
 
 [[package]]

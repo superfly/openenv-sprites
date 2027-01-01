@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
-from sprites.exceptions import AuthenticationError, NotFoundError, SpriteError
-from sprites.types import SpriteConfig, URLSettings
+from sprites.exceptions import APIError, AuthenticationError, NotFoundError, SpriteError
+from sprites.types import SpriteConfig, StreamMessage, URLSettings
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
@@ -54,6 +54,10 @@ class _HTTPClient:
 class _Sprite:
     def __init__(self, name: str = "openenv-test") -> None:
         self.name = name
+        self.labels = ["openenv"]
+        self.create_checkpoint = Mock(return_value=[StreamMessage("complete")])
+        self.get_checkpoint = Mock()
+        self.fork = Mock()
         self.url = f"https://{name}.sprites.test"
         self.commands: list[tuple[tuple[str, ...], dict[str, object]]] = []
         self.services: list[dict[str, object]] = []
@@ -82,14 +86,16 @@ class _Sprite:
 class _Client:
     def __init__(self, sprite: _Sprite, statuses: list[int] | None = None) -> None:
         self.token = "secret"
-        self.sprite = sprite
+        self.base_url = "https://api.test"
+        self.sprite = Mock(return_value=sprite)
+        self.created_sprite = sprite
         self.created: list[tuple[str, dict[str, object]]] = []
         self.http_client = _HTTPClient(statuses)
         self.closed = False
 
     def create_sprite(self, name: str, **kwargs: object) -> _Sprite:
         self.created.append((name, kwargs))
-        return self.sprite
+        return self.created_sprite
 
     def close(self) -> None:
         self.closed = True
@@ -194,7 +200,7 @@ def test_start_bootstraps_service_and_stop_deletes_sprite() -> None:
         "--depth",
         "1",
         "https://huggingface.co/spaces/openenv/echo_env",
-        "/srv/openenv",
+        "/home/sprite/openenv",
     )
     assert sprite.commands[1][0] == ("git", "rev-parse", "HEAD")
     assert sprite.commands[2][0] == (
@@ -206,22 +212,22 @@ def test_start_bootstraps_service_and_stop_deletes_sprite() -> None:
     )
     assert sprite.commands[3][0] == (
         "env",
-        "UV_UNMANAGED_INSTALL=/opt/openenv/bin",
+        "UV_UNMANAGED_INSTALL=/home/sprite/openenv-bin",
         "sh",
         "/tmp/openenv-uv-install.sh",
     )
-    assert sprite.commands[4][0] == ("/opt/openenv/bin/uv", "--version")
-    assert sprite.commands[5][0] == ("test", "-f", "/srv/openenv/uv.lock")
+    assert sprite.commands[4][0] == ("/home/sprite/openenv-bin/uv", "--version")
+    assert sprite.commands[5][0] == ("test", "-f", "/home/sprite/openenv/uv.lock")
     assert sprite.commands[6][0] == (
-        "/opt/openenv/bin/uv",
+        "/home/sprite/openenv-bin/uv",
         "sync",
         "--frozen",
     )
-    assert sprite.commands[6][1]["cwd"] == "/srv/openenv"
+    assert sprite.commands[6][1]["cwd"] == "/home/sprite/openenv"
     assert sprite.services == [
         {
-            "service_name": "openenv",
-            "cmd": "/opt/openenv/bin/uv",
+            "service_name": "http",
+            "cmd": "/home/sprite/openenv-bin/uv",
             "args": [
                 "run",
                 "server",
@@ -231,7 +237,7 @@ def test_start_bootstraps_service_and_stop_deletes_sprite() -> None:
                 "8000",
             ],
             "env": {"ENABLE_WEB_INTERFACE": "false"},
-            "dir": "/srv/openenv",
+            "dir": "/home/sprite/openenv",
             "http_port": 8000,
             "duration": 2.0,
         }
@@ -259,6 +265,24 @@ def test_start_bootstraps_service_and_stop_deletes_sprite() -> None:
     assert provider.diagnostics["last_health_status"] == 200
     assert provider.diagnostics["health_attempts"] == 1
     assert "last_health_error" not in provider.diagnostics
+
+
+def test_named_service_routes_health_and_websocket_to_its_own_url() -> None:
+    sprite = _Sprite()
+    client = _Client(sprite)
+    info = Mock()
+    url = "https://custom.sprites.test"
+    info.json.return_value = {"services": {"custom": {"public_url": url}}}
+    with patch.object(
+        client.http_client, "get", side_effect=[info, _Response(200)]
+    ) as get:
+        with patch("openenv_sprites.provider._AuthenticatedWebSocketProxy", _Proxy):
+            with SpritesProvider(client=client, service_name="custom") as provider:
+                provider.wait_for_ready(
+                    provider.start_container("hf://openenv/echo_env")
+                )
+                assert provider._proxy.upstream == url
+                assert get.call_args.args == (url + "/health",)
 
 
 def test_failed_bootstrap_deletes_created_sprite() -> None:
@@ -289,11 +313,11 @@ def test_revision_checkout_supports_commit_refs_and_records_resolved_commit() ->
 
     commands = [command for command, _ in sprite.commands]
     assert commands[:4] == [
-        ("git", "init", "/srv/openenv"),
+        ("git", "init", "/home/sprite/openenv"),
         (
             "git",
             "-C",
-            "/srv/openenv",
+            "/home/sprite/openenv",
             "remote",
             "add",
             "origin",
@@ -302,7 +326,7 @@ def test_revision_checkout_supports_commit_refs_and_records_resolved_commit() ->
         (
             "git",
             "-C",
-            "/srv/openenv",
+            "/home/sprite/openenv",
             "fetch",
             "--depth",
             "1",
@@ -312,7 +336,7 @@ def test_revision_checkout_supports_commit_refs_and_records_resolved_commit() ->
         (
             "git",
             "-C",
-            "/srv/openenv",
+            "/home/sprite/openenv",
             "checkout",
             "--detach",
             "FETCH_HEAD",
@@ -328,7 +352,7 @@ def test_source_url_rejects_embedded_credentials() -> None:
 
 def test_missing_lockfile_uses_unfrozen_dependency_sync() -> None:
     sprite = _Sprite()
-    sprite.command_results[("test", "-f", "/srv/openenv/uv.lock")] = _Result(
+    sprite.command_results[("test", "-f", "/home/sprite/openenv/uv.lock")] = _Result(
         returncode=1
     )
     provider = SpritesProvider(client=_Client(sprite), sprite_name="openenv-test")
@@ -338,26 +362,81 @@ def test_missing_lockfile_uses_unfrozen_dependency_sync() -> None:
         provider.stop_container()
 
     commands = [command for command, _ in sprite.commands]
-    assert ("/opt/openenv/bin/uv", "sync") in commands
+    assert ("/home/sprite/openenv-bin/uv", "sync") in commands
     assert provider.diagnostics["dependency_lockfile"] is False
     assert provider.diagnostics["dependency_mode"] == "unfrozen"
 
 
-def test_prepared_allocation_skips_source_bootstrap() -> None:
-    class _PreparedProvider(SpritesProvider):
-        def _allocate_sprite(self, client: object, name: str) -> tuple[object, bool]:
-            return client.create_sprite(name), False  # type: ignore[attr-defined]
+PIN = "abcdef12" * 5
+SOURCE = f"hf://openenv/echo_env@{PIN}"
 
-    sprite = _Sprite()
-    provider = _PreparedProvider(client=_Client(sprite), sprite_name="openenv-test")
 
-    with patch("openenv_sprites.provider._AuthenticatedWebSocketProxy", _Proxy):
-        provider.start_container("hf://openenv/echo_env")
-        provider.stop_container()
+def test_fork_skips_bootstrap_but_registers_its_own_service() -> None:
+    parent = _Sprite("openenv-base")
+    child = _Sprite()
+    partial = _Sprite(child.name)
+    partial.labels = []  # The SDK defaults omitted labels to an empty list.
+    parent.fork.return_value = partial
+    for sprite in (parent, child):
+        sprite.command_results[("git", "rev-parse", "HEAD")] = _Result(
+            stdout=PIN.encode()
+        )
+    client = _Client(parent)
+    client.get_sprite = Mock(return_value=child)
+    with SpritesProvider(client=client, source=SOURCE, sprite_name=parent.name) as base:
+        name = base.prepare_baseline()
+        assert not parent.services
+        checkpoint = parent.create_checkpoint.call_args.kwargs["id"]
+        with SpritesProvider(
+            client=client, fork_from=name, sprite_name=child.name
+        ) as p:
+            url = p.start_container(SOURCE, port=8123, env_vars={"RUN": "child"})
+            p.wait_for_ready(url)
+            assert p.diagnostics["source_commit"] == PIN
+            assert client.http_client.urls == [child.url + "/health"]
+        assert child.destroyed and not parent.destroyed
+    assert parent.destroyed
+    assert len(client.created) == 1
+    client.sprite.assert_called_once_with(parent.name)
+    parent.fork.assert_called_once_with(checkpoint, name=child.name)
+    assert [args for args, _ in child.commands] == [("git", "rev-parse", "HEAD")]
+    assert child.services[0]["env"] == {"RUN": "child"}
+    assert child.services[0]["http_port"] == 8123
 
-    assert sprite.commands == []
-    assert sprite.services == []
-    assert sprite.destroyed
+
+def test_checkpoint_error_cleans_up_the_builder() -> None:
+    parent = _Sprite()
+    parent.command_results[("git", "rev-parse", "HEAD")] = _Result(stdout=PIN.encode())
+    parent.create_checkpoint.return_value = [StreamMessage("error", error="failed")]
+    with pytest.raises(SpritesProviderError, match="failed"):
+        SpritesProvider(client=_Client(parent), source=SOURCE).prepare_baseline()
+    assert parent.destroyed and not parent.services
+
+
+def test_fork_requires_matching_commit_before_service_start() -> None:
+    parent = _Sprite("base")
+    child = _Sprite()
+    parent.fork.return_value = child
+    p = SpritesProvider(client=_Client(parent), fork_from=parent.name)
+    with pytest.raises(ValueError, match="full lowercase"):
+        p.start_container("hf://openenv/echo_env@main")
+    parent.fork.assert_not_called()
+    with pytest.raises(SpritesProviderError, match="commit mismatch"):
+        p.start_container(SOURCE)
+    assert child.destroyed and not child.services and not parent.destroyed
+
+
+def test_missing_recipe_never_falls_back_to_another_checkpoint_or_cold_start() -> None:
+    parent = _Sprite("base")
+    client = _Client(parent)
+    parent.fork.side_effect = APIError("missing", status_code=404)
+    ids = set()
+    for options in ({}, {"uv_version": "0.12.7"}, {"revision": "1" * 40}):
+        provider = SpritesProvider(client=client, fork_from=parent.name, **options)
+        with pytest.raises(APIError, match="missing"):
+            provider.start_container(SOURCE)
+        ids.add(parent.fork.call_args.args[0])
+    assert len(ids) == 3 and not client.created and not parent.destroyed
 
 
 def test_readiness_timeout_records_failed_stage() -> None:
